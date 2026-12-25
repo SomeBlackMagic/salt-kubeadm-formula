@@ -1,0 +1,11 @@
+# -*- coding: utf-8 -*-
+# vim: ft=yaml
+---
+name: bootstrap
+title: kubeadm formula - orchestration acceptance
+maintainer: SomeBlackMagic
+license: Apache-2.0
+summary: Verify the cluster created by orch.kubeadm.bootstrap
+supports:
+  - platform-name: debian
+  - platform-name: ubuntu
