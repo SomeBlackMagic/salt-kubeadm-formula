@@ -28,6 +28,11 @@ pillar_roots:
 nodegroups:
   k8s-masters: 'L@master-1'
   k8s-workers: 'L@'
+# salt-ssh does not evaluate `nodegroups` against the roster
+ssh_list_nodegroups:
+  k8s-masters:
+    - master-1
+  k8s-workers: []
 roster_file: /etc/salt/roster
 EOF
 
@@ -42,6 +47,26 @@ if [[ "${mode}" == "ssh" ]]; then
   fi
   cp /root/.ssh/kitchen.pub /root/.ssh/authorized_keys
   chmod 0600 /root/.ssh/authorized_keys
+  # Orchestrated salt.state (ssh: True) runs without -i, so the host key
+  # must already be known
+  ssh-keygen -R 127.0.0.1 >/dev/null 2>&1 || true
+  ssh-keyscan -t ed25519 127.0.0.1 >>/root/.ssh/known_hosts 2>/dev/null
+
+  # salt-ssh ships modules/states/utils/... to the target, but not
+  # _serializers, which the containerd formula needs (containerd_toml).
+  # Workaround: put the serializer on the target and point the salt-ssh
+  # minion opts at it.
+  ssh_ext_dir=/srv/salt-ssh-ext/serializers
+  install -d "${ssh_ext_dir}"
+  install -m 0644 /tmp/kitchen/srv/salt/_serializers/*.py "${ssh_ext_dir}/"
+  # onedir packages ship `user: salt`; salt-run drops to that user, so the
+  # orchestrated salt-ssh calls could not read root's roster key/known_hosts
+  cat >>"${master_config}" <<EOF
+user: root
+ssh_minion_opts:
+  serializers_dirs:
+    - ${ssh_ext_dir}
+EOF
   cat >/etc/salt/roster <<'EOF'
 master-1:
   host: 127.0.0.1

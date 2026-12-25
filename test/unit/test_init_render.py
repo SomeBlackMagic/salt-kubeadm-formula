@@ -15,6 +15,7 @@ def test_init_includes_phase_one_states():
     )
     data = yaml.safe_load(without_jinja_statements)
     assert data["include"] == [
+        "kubeadm.prerequisites",
         "kubeadm.binaries",
         "kubeadm.kubelet",
         "kubeadm.config",

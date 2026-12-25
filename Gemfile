@@ -18,6 +18,7 @@ gem 'inspec', git: 'https://gitlab.com/saltstack-formulas/infrastructure/inspec'
 gem 'kitchen-docker', git: 'https://github.com/dafyddj/kitchen-docker', branch: 'chore/gemspec'
 
 gem 'kitchen-inspec', '3.1.0'
+gem 'kitchen-proxmox', '0.5.0'
 gem 'kitchen-salt', '0.7.2'
 
 gem 'net-ssh', '7.3.2'

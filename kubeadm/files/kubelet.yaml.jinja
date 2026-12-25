@@ -1,4 +1,8 @@
-{%- from 'kubeadm/map.jinja' import kubeadm with context %}
+{#- `kubeadm` comes from the state's context (required for salt-ssh);
+    fall back to map.jinja for direct rendering. #}
+{%- if kubeadm is not defined %}
+  {%- from 'kubeadm/map.jinja' import kubeadm with context %}
+{%- endif %}
 {%- set config = salt['kubeadm_util.merge_layers']({}, kubeadm.kubelet, {}, {}) %}
 {%- do config.update({
       'apiVersion': 'kubelet.config.k8s.io/v1beta1',

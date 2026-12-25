@@ -14,7 +14,7 @@ class TestTransport:
     def test_ssh_uses_ssh_client(self, runner_mod):
         client = runner_mod._client("ssh")
 
-        assert client is runner_mod.salt.client.ssh.SSHClient.return_value
+        assert client is runner_mod.salt.client.ssh.client.SSHClient.return_value
 
     def test_unknown_transport_is_rejected(self, runner_mod):
         with pytest.raises(ValueError, match="Unknown transport"):

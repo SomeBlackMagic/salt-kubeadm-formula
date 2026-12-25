@@ -9,14 +9,14 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 import salt.client
-import salt.client.ssh
+import salt.client.ssh.client
 
 
 def _client(transport):
     if transport == "minion":
         return salt.client.LocalClient()
     if transport == "ssh":
-        return salt.client.ssh.SSHClient()
+        return salt.client.ssh.client.SSHClient()
     raise ValueError(f"Unknown transport: {transport}")
 
 
@@ -25,7 +25,26 @@ def _cmd(target, fun, arg=None, kwarg=None, transport="minion", tgt_type=None):
     call_kwargs = {"arg": arg, "kwarg": kwarg}
     if tgt_type is not None:
         call_kwargs["tgt_type"] = tgt_type
-    return client.cmd(target, fun, **call_kwargs)
+    result = client.cmd(target, fun, **call_kwargs)
+    if transport == "ssh":
+        result = _unwrap_ssh_result(result)
+    return result
+
+
+def _unwrap_ssh_result(result):
+    """Reduce SSHClient's ``{node: {"return": value, ...}}`` to ``{node: value}``.
+
+    LocalClient returns bare values; without this, metadata such as
+    ``success: True`` would be mistaken for a truthy function result.
+    """
+    if not isinstance(result, dict):
+        return result
+    return {
+        node: value["return"]
+        if isinstance(value, dict) and "return" in value
+        else value
+        for node, value in result.items()
+    }
 
 
 def _endpoint_url(endpoint, path):

@@ -4,6 +4,32 @@ kubeadm:
   arch: amd64
   download:
     base_url: https://dl.k8s.io/release
+  # Host tools required by kubeadm preflight, kubelet and kube-proxy.
+  # `pkgs` overrides the per-os_family list when non-empty.
+  prerequisites:
+    install: true
+    pkgs: []
+    pkgs_by_os_family:
+      Debian:
+        - conntrack
+        - iptables
+        - socat
+        - ethtool
+        - ebtables
+        - iproute2
+      RedHat:
+        - conntrack-tools
+        - iptables-nft
+        - socat
+        - ethtool
+        - iproute
+      Suse:
+        - conntrack-tools
+        - iptables
+        - socat
+        - ethtool
+        - ebtables
+        - iproute2
   paths:
     install_dir: /opt/kubernetes
     bin_dir: /usr/local/bin

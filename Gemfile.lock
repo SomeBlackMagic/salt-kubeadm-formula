@@ -472,6 +472,7 @@ GEM
       inspec-core (>= 2.2.64, < 8.0)
       test-kitchen (>= 2.7, < 5)
       train
+    kitchen-proxmox (0.5.0)
     kitchen-salt (0.7.2)
       hashie (>= 3.5)
       test-kitchen (>= 1.4)
@@ -797,6 +798,7 @@ DEPENDENCIES
   inspec!
   kitchen-docker!
   kitchen-inspec (= 3.1.0)
+  kitchen-proxmox (= 0.5.0)
   kitchen-salt (= 0.7.2)
   net-ssh (= 7.3.2)
   test-kitchen (= 4.0.0)

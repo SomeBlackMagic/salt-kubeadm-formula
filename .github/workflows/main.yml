@@ -98,3 +98,5 @@ jobs:
           ruby-version: '3.1'
       - run: |
           bin/kitchen verify ${{ matrix.platform }}
+        env:
+          KITCHEN_YAML: kitchen.docker.yml

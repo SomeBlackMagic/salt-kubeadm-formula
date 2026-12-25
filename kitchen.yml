@@ -2,25 +2,83 @@
 # vim: ft=yaml
 ---
 # For help on this file's format, see https://kitchen.ci/
+#
+# Proxmox VE configuration: every instance is a VM cloned from a template
+# (driver: https://github.com/trickyearlobe-chef/kitchen-proxmox).
+# The Docker-based configuration lives in `kitchen.docker.yml`.
+#
+# Template requirements:
+#   - cloud-init (or equivalent) with the SSH user + public key baked in
+#   - qemu-guest-agent installed and enabled (used to discover the VM IP),
+#     and "QEMU Guest Agent" enabled in the template VM options
+#   - passwordless sudo for the SSH user
+#
+# Secrets: put them into `kitchen.local.yml` (git-ignored, merged on top of
+# this file by test-kitchen), e.g.:
+#   driver:
+#     proxmox_url: https://pve.example.com:8006
+#     proxmox_token_id: kitchen@pve!kitchen
+#     proxmox_token_secret: <API token UUID>
+# or export them as environment variables:
+#   PROXMOX_URL, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET
+#
+# Optional environment variables (defaults in brackets):
+#   PROXMOX_NODE [auto: least-loaded node]   PROXMOX_POOL [none]
+#   PROXMOX_STORAGE [template storage]       PROXMOX_BRIDGE [vmbr0]
+#   PROXMOX_SSL_VERIFY [true]                PROXMOX_CLONE_TYPE [auto]
+#   KITCHEN_SSH_USER [kitchen]               KITCHEN_SSH_KEY [~/.ssh/id_ed25519]
+#   PROXMOX_TEMPLATE_PREFIX [debian-13-salt-]
+#
+# Templates: one per Salt version, named <prefix><salt version with dashes>
+# (debian-13-salt-3008-5, debian-13-salt-3006-30), built with
+# test/proxmox/create-debian-13-template.sh. Salt is preinstalled there, so
+# kitchen-salt skips bootstrapping; on a template without Salt it falls back
+# to salt-bootstrap.
+<%
+  def env(name, default = nil)
+    value = ENV.fetch(name, '')
+    value.empty? ? default : value
+  end
+
+  template_prefix = env('PROXMOX_TEMPLATE_PREFIX', 'debian-13-salt-')
+
+  salt_versions = {
+    '3008-5' => '3008.5',
+    '3006-30' => '3006.30',
+  }
+%>
 driver:
-  name: docker
-  use_sudo: false
-  privileged: true
-  run_command: /usr/lib/systemd/systemd
-  provision_command:
-    # Workaround for RHEL-based images: SSSD is configured (via authselect) but
-    # not running in containers, and /etc/shadow has 000 permissions which blocks
-    # unix_chkpwd (it drops DAC_OVERRIDE). This breaks SSH and sudo for `kitchen`.
-    - >-
-      if [ -f /etc/nsswitch.conf ]; then
-      sed -i '/^passwd:/s/sss //;/^group:/s/sss //' /etc/nsswitch.conf;
-      fi
-    - chmod 0640 /etc/shadow 2>/dev/null; true
+  name: proxmox
+  proxmox_url: <%= env('PROXMOX_URL') %>
+  proxmox_token_id: <%= env('PROXMOX_TOKEN_ID') %>
+  proxmox_token_secret: <%= env('PROXMOX_TOKEN_SECRET') %>
+  ssl_verify: <%= env('PROXMOX_SSL_VERIFY', 'true') %>
+<% if env('PROXMOX_NODE') %>
+  node: <%= env('PROXMOX_NODE') %>
+<% end %>
+<% if env('PROXMOX_POOL') %>
+  pool: <%= env('PROXMOX_POOL') %>
+<% end %>
+<% if env('PROXMOX_STORAGE') %>
+  storage: <%= env('PROXMOX_STORAGE') %>
+<% end %>
+  clone_type: <%= env('PROXMOX_CLONE_TYPE', 'auto') %>
+  network_bridge: <%= env('PROXMOX_BRIDGE', 'vmbr0') %>
+  vm_name_prefix: kitchen-kubeadm-
+  # kubeadm preflight requires >= 2 CPUs and >= 1700 MiB RAM
+  cpus: 2
+  memory: 4096
+  clone_timeout: 600
+  start_timeout: 300
+  ip_wait_timeout: 300
 
 provisioner:
   name: salt_solo
   log_level: debug
-  salt_install: none
+  salt_install: bootstrap
+  salt_bootstrap_url: https://github.com/saltstack/salt-bootstrap/releases/latest/download/bootstrap-salt.sh
+  # -X: do not start daemons after installation
+  salt_bootstrap_options: -X stable %s
   require_chef: false
   formula: kubeadm
   salt_copy_filter:
@@ -30,212 +88,22 @@ provisioner:
     - test/salt/pillar
 
 transport:
-  # Avoid lengthy waits when a container does not launch correctly
-  max_wait_until_ready: 60
+  name: ssh
+  username: <%= env('KITCHEN_SSH_USER', 'kitchen') %>
+  ssh_key: <%= env('KITCHEN_SSH_KEY', File.join(Dir.home, '.ssh', 'Home', 'id_ed25519')) %>
+  # Cloud-init may take a while before sshd accepts connections
+  max_wait_until_ready: 600
+  connection_retries: 10
+  connection_retry_sleep: 10
 
 platforms:
-  ## SALT `master`
-  # - name: debian-13-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:debian-13
-  #      run_command: /lib/systemd/systemd
-  - name: debian-12-master
+<% salt_versions.each do |suffix, version| %>
+  - name: debian-13-<%= suffix %>
     driver:
-      image: saltimages/salt-master-py3:debian-12
-      run_command: /lib/systemd/systemd
-  # - name: ubuntu-2604-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:ubuntu-26.04
-  #      run_command: /lib/systemd/systemd
-  - name: ubuntu-2404-master
-    driver:
-      image: saltimages/salt-master-py3:ubuntu-24.04
-      run_command: /lib/systemd/systemd
-  - name: ubuntu-2204-master
-    driver:
-      image: saltimages/salt-master-py3:ubuntu-22.04
-      run_command: /lib/systemd/systemd
-  - name: centos-stream9-master
-    driver:
-      image: saltimages/salt-master-py3:centos-stream9
-  # - name: opensuse-leap-160-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:opensuse-leap-16.0
-  #    # Workaround to avoid intermittent failures on `opensuse-leap-16.0`:
-  #    # => SCP did not finish successfully (255):  (Net::SCP::Error)
-  #    transport:
-  #      max_ssh_sessions: 1
-
-  # - name: opensuse-tmbl-latest-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:opensuse-tumbleweed-latest
-  #    # Workaround to avoid intermittent failures on `opensuse-tumbleweed`:
-  #    # => SCP did not finish successfully (255):  (Net::SCP::Error)
-  #    transport:
-  #      max_ssh_sessions: 1
-  # - name: fedora-44-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:fedora-44
-  # - name: fedora-43-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:fedora-43
-  # - name: amazonlinux-2023-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:amazonlinux-2023
-  # - name: oraclelinux-9-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:oraclelinux-9
-  # - name: oraclelinux-8-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:oraclelinux-8
-  # - name: almalinux-9-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:almalinux-9
-  # - name: almalinux-8-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:almalinux-8
-  # - name: rockylinux-9-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:rockylinux-9
-  # - name: rockylinux-8-master
-  #    driver:
-  #      image: saltimages/salt-master-py3:rockylinux-8
-
-  ## SALT `3008.5`
-  - name: debian-13-3008-5
-    driver:
-      image: saltimages/salt-3008.5-py3:debian-13
-      run_command: /lib/systemd/systemd
-  - name: debian-12-3008-5
-    driver:
-      image: saltimages/salt-3008.5-py3:debian-12
-      run_command: /lib/systemd/systemd
-  # - name: ubuntu-2604-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:ubuntu-26.04
-  #      run_command: /lib/systemd/systemd
-  - name: ubuntu-2404-3008-5
-    driver:
-      image: saltimages/salt-3008.5-py3:ubuntu-24.04
-      run_command: /lib/systemd/systemd
-  - name: ubuntu-2204-3008-5
-    driver:
-      image: saltimages/salt-3008.5-py3:ubuntu-22.04
-      run_command: /lib/systemd/systemd
-  - name: centos-stream9-3008-5
-    driver:
-      image: saltimages/salt-3008.5-py3:centos-stream9
-  # - name: opensuse-leap-160-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:opensuse-leap-16.0
-  #    # Workaround to avoid intermittent failures on `opensuse-leap-16.0`:
-  #    # => SCP did not finish successfully (255):  (Net::SCP::Error)
-  #    transport:
-  #      max_ssh_sessions: 1
-  # - name: opensuse-tmbl-latest-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:opensuse-tumbleweed-latest
-  #    # Workaround to avoid intermittent failures on `opensuse-tumbleweed`:
-  #    # => SCP did not finish successfully (255):  (Net::SCP::Error)
-  #    transport:
-  #      max_ssh_sessions: 1
-  # - name: fedora-44-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:fedora-44
-  # - name: fedora-43-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:fedora-43
-  # - name: amazonlinux-2023-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:amazonlinux-2023
-  # - name: oraclelinux-9-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:oraclelinux-9
-  # - name: oraclelinux-8-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:oraclelinux-8
-  # - name: almalinux-9-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:almalinux-9
-  # - name: almalinux-8-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:almalinux-8
-  # - name: rockylinux-9-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:rockylinux-9
-  # - name: rockylinux-8-3008-5
-  #    driver:
-  #      image: saltimages/salt-3008.5-py3:rockylinux-8
-
-  ## SALT `3006.30`
-  - name: debian-13-3006-30
-    driver:
-      image: saltimages/salt-3006.30-py3:debian-13
-      run_command: /lib/systemd/systemd
-  - name: debian-12-3006-30
-    driver:
-      image: saltimages/salt-3006.30-py3:debian-12
-      run_command: /lib/systemd/systemd
-  # - name: ubuntu-2604-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:ubuntu-26.04
-  #      run_command: /lib/systemd/systemd
-  - name: ubuntu-2404-3006-30
-    driver:
-      image: saltimages/salt-3006.30-py3:ubuntu-24.04
-      run_command: /lib/systemd/systemd
-  - name: ubuntu-2204-3006-30
-    driver:
-      image: saltimages/salt-3006.30-py3:ubuntu-22.04
-      run_command: /lib/systemd/systemd
-  - name: centos-stream9-3006-30
-    driver:
-      image: saltimages/salt-3006.30-py3:centos-stream9
-  - name: opensuse-tmbl-latest-3006-30
-    driver:
-      image: saltimages/salt-3006.30-py3:opensuse-tumbleweed-latest
-    # Workaround to avoid intermittent failures on `opensuse-tumbleweed`:
-    # => SCP did not finish successfully (255):  (Net::SCP::Error)
-    transport:
-      max_ssh_sessions: 1
-  # yamllint disable rule:comments-indentation
-  # - name: opensuse-leap-160-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:opensuse-leap-16.0
-  #    # Workaround to avoid intermittent failures on `opensuse-leap-16.0`:
-  #    # => SCP did not finish successfully (255):  (Net::SCP::Error)
-  #    transport:
-  #      max_ssh_sessions: 1
-
-  # - name: fedora-44-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:fedora-44
-  # - name: fedora-43-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:fedora-43
-  # - name: amazonlinux-2023-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:amazonlinux-2023
-  # - name: oraclelinux-9-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:oraclelinux-9
-  # - name: oraclelinux-8-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:oraclelinux-8
-  # - name: almalinux-9-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:almalinux-9
-  # - name: almalinux-8-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:almalinux-8
-  # - name: rockylinux-9-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:rockylinux-9
-  # - name: rockylinux-8-3006-30
-  #    driver:
-  #      image: saltimages/salt-3006.30-py3:rockylinux-8
-  # yamllint enable rule:comments-indentation
-
+      template_name: <%= template_prefix %><%= suffix %>
+    provisioner:
+      salt_version: '<%= version %>'
+<% end %>
 
 verifier:
   # https://www.inspec.io/
@@ -245,7 +113,6 @@ verifier:
     # cli, documentation, html, progress, json, json-min, json-rspec, junit
     - cli
     - junit:.kitchen/reports/%{suite}-%{platform}.xml
-
 
 suites:
   - name: default
@@ -258,3 +125,58 @@ suites:
     verifier:
       inspec_tests:
         - path: test/integration/default
+
+  # Orchestration acceptance on a single VM: salt-master + node `master-1` on
+  # the same host, `orch.kubeadm.bootstrap` runs a real `kubeadm init`.
+  #   converge: install prerequisites (haproxy), then lifecycle hooks run
+  #             test/kitchen/bootstrap/setup.sh and run.sh (bootstrap scenario)
+  #   verify:   InSpec checks the cluster, then reset.sh checks kubeadm.reset
+  #             (skip the reset with KITCHEN_BOOTSTRAP_RESET=0 to keep the
+  #             cluster for debugging)
+  # Needs the containerd formula next to this repo or CONTAINERD_FORMULA_PATH.
+<%
+  containerd_path = env('CONTAINERD_FORMULA_PATH',
+                        File.expand_path('../salt-containerd-formula', Dir.pwd))
+  scripts = '/tmp/kitchen/srv/salt/bootstrap'
+  artifacts = '/tmp/kubeadm-acceptance'
+  { 'bootstrap' => 'minion', 'bootstrap-ssh' => 'ssh' }.each do |suite, mode|
+%>
+  - name: <%= suite %>
+    provisioner:
+      dependencies:
+        - name: containerd
+          path: <%= containerd_path %>
+        # kitchen-salt copies only _modules/_states/_grains/_renderers/
+        # _returners/_runners/_utils; the containerd_toml serializer is extra
+        - name: _serializers
+          path: <%= containerd_path %>
+        # `formula: kubeadm` ships only kubeadm/ and _*/; orchestration lives in orch/
+        - name: orch
+          path: .
+        # ships test/kitchen/bootstrap/*.sh to <%= scripts %>
+        - name: bootstrap
+          path: test/kitchen
+      pillars_from_directories:
+        - test/salt/pillar/bootstrap_acceptance
+      state_top:
+        base:
+          '*':
+            - bootstrap
+    lifecycle:
+      post_converge:
+        - remote: sudo bash <%= scripts %>/setup.sh <%= mode %>
+        - remote: >-
+            if sudo test -e <%= artifacts %>/bootstrapped; then
+            echo 'bootstrap scenario already done, skipping (destroy to rerun)';
+            else sudo bash <%= scripts %>/run.sh <%= mode %>
+            && sudo touch <%= artifacts %>/bootstrapped; fi
+<% if env('KITCHEN_BOOTSTRAP_RESET', '1') == '1' %>
+      post_verify:
+        - remote: >-
+            sudo bash <%= scripts %>/reset.sh <%= mode %>
+            && sudo rm -f <%= artifacts %>/bootstrapped
+<% end %>
+    verifier:
+      inspec_tests:
+        - path: test/integration/bootstrap
+<% end %>

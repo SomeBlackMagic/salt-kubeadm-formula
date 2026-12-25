@@ -1,4 +1,8 @@
-{%- from 'kubeadm/map.jinja' import kubeadm with context %}
+{#- `kubeadm` comes from the state's context (required for salt-ssh);
+    fall back to map.jinja for direct rendering. #}
+{%- if kubeadm is not defined %}
+  {%- from 'kubeadm/map.jinja' import kubeadm with context %}
+{%- endif %}
 {%- set minor = kubeadm.version.lstrip('v').split('.')[1] | int %}
 {%- set api_version = 'v1beta4' if minor >= 31 else 'v1beta3' %}
 {%- set taints = [] %}
