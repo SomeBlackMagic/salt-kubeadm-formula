@@ -22,10 +22,10 @@ kubeadm_preflight:
 kubeadm_init:
   kubeadm.initialized:
     - config: {{ kubeadm.paths.config_dir }}/init.yaml
-    - patches: {{ kubeadm.paths.patches_dir }}
     - upload_certs: True
     - skip_phases: {{ skip_phases | tojson }}
     - ignore_preflight_errors: {{ ignore_preflight_errors | tojson }}
+    - dry_run: {{ salt['pillar.get']('kubeadm:_init_dry_run', False) | tojson }}
     - rendered_config: |
         {{ rendered_init_config | trim | indent(8) }}
 

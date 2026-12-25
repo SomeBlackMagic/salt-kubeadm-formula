@@ -26,7 +26,8 @@
           'caCertHashes': ca_hashes
         }
       },
-      'nodeRegistration': {'taints': taints}
+      'nodeRegistration': {'taints': taints},
+      'patches': {'directory': kubeadm.paths.patches_dir}
     } %}
 {%- if kubeadm.node.role == 'control-plane' %}
   {%- set control_plane = {} %}

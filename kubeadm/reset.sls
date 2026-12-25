@@ -14,6 +14,13 @@ kubeadm_cleanup:
     - require:
       - cmd: kubeadm_reset
 
+kubeadm_ipvs_cleanup:
+  cmd.run:
+    - name: ipvsadm --clear
+    - onlyif: command -v ipvsadm
+    - require:
+      - cmd: kubeadm_reset
+
 kubeadm_iptables_cleanup:
   module.run:
     - name: iptables.flush

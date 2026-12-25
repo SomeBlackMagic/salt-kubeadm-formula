@@ -1,5 +1,6 @@
 """Behavioral tests for the Phase 2 custom kubeadm states."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 
@@ -110,7 +111,6 @@ class TestKubeadmInitialized:
         result = state_mod.initialized(
             name="init",
             config="/etc/kubernetes/kubeadm/init.yaml",
-            patches="/etc/kubernetes/patches",
             upload_certs=True,
             ignore_preflight_errors=["SystemVerification"],
         )
@@ -176,6 +176,121 @@ class TestKubeadmInitialized:
 
         assert result["result"] is False
         assert "port 6443" in result["comment"]
+
+
+class TestKubeadmInitializedDryRun:
+    """Optional ``kubeadm init --dry-run`` under ``test=True``."""
+
+    def _setup(self, state_mod, tmp_path, retcode=0):
+        state_mod.__opts__["test"] = True
+        state_mod.__salt__["cmd.which"] = MagicMock(return_value="/usr/local/bin/kubeadm")
+        state_mod.DRYRUN_TMP_DIR = str(tmp_path / "tmp")
+        seen = {}
+
+        def run_all(command, **_kwargs):
+            config = command[command.index("--config") + 1]
+            with open(config, encoding="utf-8") as stream:
+                seen["config"] = stream.read()
+            seen["config_path"] = config
+            # kubeadm leaves its dry-run output under /etc/kubernetes/tmp.
+            (tmp_path / "tmp" / "kubeadm-init-dryrun123").mkdir(parents=True)
+            return {"retcode": retcode, "stdout": "[dryrun] would init", "stderr": "boom"}
+
+        state_mod.__salt__["cmd.run_all"].side_effect = run_all
+        return seen
+
+    def test_dry_run_uses_rendered_config_and_cleans_up(self, state_mod, tmp_path):
+        seen = self._setup(state_mod, tmp_path)
+
+        result = state_mod.initialized(
+            name="init",
+            config="/etc/kubernetes/kubeadm/init.yaml",
+            skip_phases=["addon/kube-proxy"],
+            ignore_preflight_errors=["SystemVerification"],
+            rendered_config="kind: InitConfiguration\n",
+            dry_run=True,
+        )
+
+        assert result["result"] is None
+        assert "dry-run passed" in result["comment"]
+        assert seen["config"] == "kind: InitConfiguration\n"
+        command = _command_text(state_mod.__salt__["cmd.run_all"].call_args)
+        assert command.startswith("kubeadm init --dry-run --config ")
+        assert "--skip-phases=addon/kube-proxy" in command
+        assert "--ignore-preflight-errors=SystemVerification" in command
+        assert "--upload-certs" not in command
+        # Temp config and kubeadm dry-run output are removed again.
+        assert not Path(seen["config_path"]).exists()
+        assert not (tmp_path / "tmp").exists()
+
+    def test_existing_dry_run_dirs_are_kept(self, state_mod, tmp_path):
+        self._setup(state_mod, tmp_path)
+        (tmp_path / "tmp" / "kubeadm-init-dryrunOLD").mkdir(parents=True)
+
+        state_mod.initialized(
+            name="init",
+            config="/etc/kubernetes/kubeadm/init.yaml",
+            rendered_config="kind: InitConfiguration\n",
+            dry_run=True,
+        )
+
+        assert (tmp_path / "tmp" / "kubeadm-init-dryrunOLD").exists()
+        assert not (tmp_path / "tmp" / "kubeadm-init-dryrun123").exists()
+
+    def test_dry_run_failure_fails_the_test_run(self, state_mod, tmp_path):
+        self._setup(state_mod, tmp_path, retcode=1)
+
+        result = state_mod.initialized(
+            name="init",
+            config="/etc/kubernetes/kubeadm/init.yaml",
+            rendered_config="kind: InitConfiguration\n",
+            dry_run=True,
+        )
+
+        assert result["result"] is False
+        assert "dry-run failed" in result["comment"]
+        assert "boom" in result["comment"]
+
+    def test_dry_run_is_skipped_without_kubeadm(self, state_mod, tmp_path):
+        self._setup(state_mod, tmp_path)
+        state_mod.__salt__["cmd.which"].return_value = None
+
+        result = state_mod.initialized(
+            name="init",
+            config="/etc/kubernetes/kubeadm/init.yaml",
+            rendered_config="kind: InitConfiguration\n",
+            dry_run=True,
+        )
+
+        assert result["result"] is None
+        assert "kubeadm is not installed" in result["comment"]
+        state_mod.__salt__["cmd.run_all"].assert_not_called()
+
+    def test_dry_run_is_off_by_default(self, state_mod, tmp_path):
+        self._setup(state_mod, tmp_path)
+
+        state_mod.initialized(
+            name="init",
+            config="/etc/kubernetes/kubeadm/init.yaml",
+            rendered_config="kind: InitConfiguration\n",
+        )
+
+        state_mod.__salt__["cmd.run_all"].assert_not_called()
+
+    def test_dry_run_is_ignored_in_apply_mode(self, state_mod, tmp_path):
+        self._setup(state_mod, tmp_path)
+        state_mod.__opts__["test"] = False
+        state_mod.__salt__["cmd.run_all"].side_effect = None
+        state_mod.__salt__["cmd.run_all"].return_value = {
+            "retcode": 0, "stdout": "initialized", "stderr": ""
+        }
+
+        state_mod.initialized(
+            name="init", config="/etc/kubernetes/kubeadm/init.yaml", dry_run=True
+        )
+
+        command = _command_text(state_mod.__salt__["cmd.run_all"].call_args)
+        assert "--dry-run" not in command
 
 
 class TestKubeadmHealthy:

@@ -42,6 +42,10 @@ class TestTransport:
 
 
 class TestClusterExists:
+    @pytest.fixture(autouse=True)
+    def _members(self, runner_mod):
+        runner_mod._expected_members = MagicMock(return_value=["master-1"])
+
     def test_no_cluster_signal_returns_false(self, runner_mod):
         runner_mod._http_check = MagicMock(return_value=False)
         runner_mod._cmd = MagicMock(
@@ -80,6 +84,84 @@ class TestClusterExists:
 
         runner_mod._http_check.assert_called_once()
         assert runner_mod._cmd.call_count == 2
+
+
+class TestClusterExistsFailClosed:
+    """An unverifiable answer must never be read as "no cluster"."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, runner_mod):
+        runner_mod._http_check = MagicMock(return_value=False)
+        runner_mod._expected_members = MagicMock(return_value=["master-1"])
+
+    def test_empty_reply_is_refused(self, runner_mod):
+        runner_mod._cmd = MagicMock(return_value={})
+
+        with pytest.raises(RuntimeError, match="Unable to verify"):
+            runner_mod.cluster_exists("k8s-masters", "minion")
+
+    def test_missing_minion_is_refused(self, runner_mod):
+        runner_mod._expected_members.return_value = ["master-1", "master-2"]
+        runner_mod._cmd = MagicMock(return_value={"master-1": False})
+
+        with pytest.raises(RuntimeError, match="master-2"):
+            runner_mod.cluster_exists("k8s-masters", "minion")
+
+    def test_ssh_error_reply_is_refused(self, runner_mod):
+        runner_mod._expected_members.return_value = None
+        runner_mod._cmd = MagicMock(
+            return_value={"master-1": {"stderr": "Permission denied", "retcode": 255}}
+        )
+
+        with pytest.raises(RuntimeError, match="master-1"):
+            runner_mod.cluster_exists("k8s-masters", "ssh")
+
+    def test_string_error_reply_is_refused(self, runner_mod):
+        runner_mod._cmd = MagicMock(
+            return_value={"master-1": "'file.file_exists' is not available."}
+        )
+
+        with pytest.raises(RuntimeError, match="Unable to verify"):
+            runner_mod.cluster_exists("k8s-masters", "minion")
+
+    def test_ready_endpoint_wins_over_unverifiable_nodes(self, runner_mod):
+        runner_mod._http_check.return_value = True
+        runner_mod._cmd = MagicMock(return_value={})
+
+        assert runner_mod.cluster_exists("k8s-masters", "minion") is True
+
+    def test_complete_negative_reply_is_no_cluster(self, runner_mod):
+        runner_mod._cmd = MagicMock(return_value={"master-1": False})
+
+        assert runner_mod.cluster_exists("k8s-masters", "minion") is False
+
+
+class TestExpectedMembers:
+    def test_minion_resolves_nodegroup_through_ckminions(self, runner_mod):
+        minions = runner_mod.salt.utils.minions
+        minions.nodegroup_comp.return_value = ["L@master-1,master-2"]
+        minions.CkMinions.return_value.check_minions.return_value = {
+            "minions": ["master-2", "master-1"],
+            "missing": [],
+        }
+        runner_mod.__opts__ = {"nodegroups": {"k8s-masters": "L@master-1,master-2"}}
+
+        assert runner_mod._expected_members("k8s-masters", "minion") == [
+            "master-1",
+            "master-2",
+        ]
+        minions.CkMinions.return_value.check_minions.assert_called_once_with(
+            ["L@master-1,master-2"], "compound"
+        )
+
+    def test_unknown_nodegroup_is_rejected(self, runner_mod):
+        runner_mod.__opts__ = {"nodegroups": {}}
+
+        with pytest.raises(RuntimeError, match="Unknown nodegroup"):
+            runner_mod._expected_members("k8s-masters", "minion")
+
+    def test_ssh_relies_on_per_target_replies(self, runner_mod):
+        assert runner_mod._expected_members("k8s-masters", "ssh") is None
 
 
 class TestEndpointPrecheck:

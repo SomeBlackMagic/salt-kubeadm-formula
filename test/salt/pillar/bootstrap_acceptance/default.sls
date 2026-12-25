@@ -7,17 +7,10 @@ containerd:
       enabled: true
   kernel:
     enabled: true
-  config:
-    plugins:
-      io.containerd.cri.v1.images:
-        snapshotter: native
-        use_local_image_pull: true
 
 kubeadm:
   version: v1.25.16
   arch: amd64
-  _ignore_preflight_errors:
-    - SystemVerification
   cluster:
     clusterName: kitchen
     controlPlaneEndpoint: 127.0.0.2:7443
@@ -27,7 +20,6 @@ kubeadm:
       dnsDomain: cluster.local
   kubelet:
     cgroupDriver: systemd
-    failSwapOn: false
     clusterDNS:
       - 10.96.0.10
     clusterDomain: cluster.local
@@ -35,7 +27,17 @@ kubeadm:
     role: control-plane
     advertise_address: ''
     flags: {}
-    patches: {}
+    # Asserted by InSpec: patches must reach kubeadm init.
+    patches:
+      kube-apiserver:
+        spec:
+          containers:
+            kube-apiserver:
+              env:
+                GOMAXPROCS:
+                  value: '2'
+      kubeletconfiguration:
+        maxPods: 150
   addons:
     kube_proxy:
       managed_by: kubeadm

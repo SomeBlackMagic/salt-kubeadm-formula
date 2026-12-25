@@ -85,6 +85,8 @@ kubeadm:
       masters: ''
       workers: ''
     source_ip: null
+    # test=True bootstrap also runs `kubeadm init --dry-run` on the init node.
+    init_dry_run: false
     decommissioned: []
     health:
       retries: 30

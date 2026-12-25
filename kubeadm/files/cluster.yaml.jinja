@@ -8,7 +8,8 @@
 {%- set config = salt['kubeadm_util.merge_layers']({}, kubeadm.cluster, {}, {}) %}
 {%- do config.update({
       'apiVersion': 'kubeadm.k8s.io/' ~ api_version,
-      'kind': 'ClusterConfiguration'
+      'kind': 'ClusterConfiguration',
+      'kubernetesVersion': 'v' ~ kubeadm.version.lstrip('v')
     }) %}
 {%- set api_server = config.get('apiServer', {}) %}
 {%- do api_server.update({

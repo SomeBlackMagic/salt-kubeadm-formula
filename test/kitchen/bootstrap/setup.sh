@@ -119,4 +119,6 @@ else
 fi
 
 salt-run saltutil.sync_runners
+# orch.kubeadm.* uses the master-side kubeadm_orch states.
+salt-run saltutil.sync_states
 systemctl restart haproxy

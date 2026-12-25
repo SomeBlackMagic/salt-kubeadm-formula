@@ -29,3 +29,19 @@ class TestKubeadmResetSLS:
             state["fun"] == "module.run" and state["name"] == "iptables.flush"
             for state in states
         )
+
+    def test_confirmed_reset_clears_ipvs_when_available(
+        self, render_sls, minimal_pillar
+    ):
+        pillar = minimal_pillar()
+        pillar["kubeadm"]["confirm_reset"] = True
+
+        states = render_sls("kubeadm/reset", pillar)
+
+        ipvs = next(
+            state for state in states if state["id"] == "kubeadm_ipvs_cleanup"
+        )
+        assert ipvs["fun"] == "cmd.run"
+        assert ipvs["name"] == "ipvsadm --clear"
+        assert "ipvsadm" in ipvs["onlyif"]
+        assert {"cmd": "kubeadm_reset"} in ipvs["require"]

@@ -227,6 +227,19 @@ def render_sls():
 
 
 @pytest.fixture
+def render_template():
+    """Render a file template and parse its YAML documents."""
+
+    def render(template, pillar):
+        salt = _salt_functions(pillar, _load_utility())
+        environment = _environment(salt, pillar)
+        rendered = environment.get_template(template).render()
+        return [doc for doc in yaml.safe_load_all(rendered) if doc]
+
+    return render
+
+
+@pytest.fixture
 def orch_pillar():
     """Return a factory for a master-side bootstrap orchestrate pillar."""
 
@@ -285,6 +298,29 @@ def render_orch():
 
 
 @pytest.fixture
+def orch_state_mod():
+    """Load the master-side orchestration state with Salt event mocked."""
+    path = ROOT / "_states" / "kubeadm_orch.py"
+    if not path.is_file():
+        pytest.fail(f"Required state module does not exist yet: {path}")
+    fake_salt = MagicMock(name="salt")
+    fake_modules = {
+        "salt": fake_salt,
+        "salt.utils": fake_salt.utils,
+        "salt.utils.event": fake_salt.utils.event,
+    }
+    with patch.dict(sys.modules, fake_modules):
+        spec = importlib.util.spec_from_file_location("kubeadm_orch_state", path)
+        if spec is None or spec.loader is None:
+            pytest.fail(f"Unable to load module spec from: {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    module.__opts__ = {"test": False, "sock_dir": "/var/run/salt/master"}
+    module.__salt__ = {"saltutil.runner": MagicMock(return_value=True)}
+    return module
+
+
+@pytest.fixture
 def runner_mod():
     """Load the kubeadm runner with Salt client modules replaced by mocks."""
     if not RUNNER_MODULE_PATH.is_file():
@@ -295,6 +331,8 @@ def runner_mod():
         "salt.client": fake_salt.client,
         "salt.client.ssh": fake_salt.client.ssh,
         "salt.client.ssh.client": fake_salt.client.ssh.client,
+        "salt.utils": fake_salt.utils,
+        "salt.utils.minions": fake_salt.utils.minions,
     }
     with patch.dict(sys.modules, fake_modules):
         spec = importlib.util.spec_from_file_location(

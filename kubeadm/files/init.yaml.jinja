@@ -14,7 +14,8 @@
 {%- set init_config = {
       'apiVersion': 'kubeadm.k8s.io/' ~ api_version,
       'kind': 'InitConfiguration',
-      'nodeRegistration': {'taints': taints}
+      'nodeRegistration': {'taints': taints},
+      'patches': {'directory': kubeadm.paths.patches_dir}
     } %}
 {%- if kubeadm.node.advertise_address %}
   {%- do init_config.update({

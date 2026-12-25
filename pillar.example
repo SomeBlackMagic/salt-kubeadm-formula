@@ -1,5 +1,6 @@
 ---
 kubeadm:
+  # Also rendered as ClusterConfiguration.kubernetesVersion.
   version: v1.31.4
   arch: amd64
   download:
@@ -90,6 +91,9 @@ kubeadm:
       masters: k8s-masters
       workers: k8s-workers
     source_ip: null
+    # test=True bootstrap also runs `kubeadm init --dry-run` on the init node
+    # (skipped while kubeadm is not installed there yet).
+    init_dry_run: false
     decommissioned: []
     health:
       retries: 30

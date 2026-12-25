@@ -113,6 +113,95 @@ Renders version-appropriate kubeadm API documents under
 ``/etc/kubernetes/patches``. See ``pillar.example`` for the complete data
 shape and merge layers.
 
+``ClusterConfiguration.kubernetesVersion`` is always taken from
+``kubeadm:version``, so kubeadm never resolves the version online.
+``InitConfiguration`` and ``JoinConfiguration`` point
+``patches.directory`` at ``kubeadm:paths:patches_dir``; kubeadm rejects the
+``--patches`` flag together with ``--config``.
+
+``kubeadm.reset``
+^^^^^^^^^^^^^^^^^
+
+Destructive recovery after a failed init: ``kubeadm reset -f``, removal of
+``/etc/kubernetes``, ``/var/lib/etcd`` and ``/etc/cni/net.d``, iptables flush
+and ``ipvsadm --clear`` (when ``ipvsadm`` is installed). Refused unless the
+pillar contains ``kubeadm:confirm_reset: true``:
+
+.. code-block:: bash
+
+  salt master-1 state.apply kubeadm.reset pillar='{"kubeadm": {"confirm_reset": true}}'
+
+Orchestration
+-------------
+
+``orch.kubeadm.bootstrap``
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Creates the first control-plane node; other nodes are added by join
+scenarios.
+
+.. code-block:: bash
+
+  salt-run saltutil.sync_all   # runners and master-side kubeadm_orch states
+  salt-run state.orchestrate orch.kubeadm.bootstrap
+
+The orchestration uses ``_runners/kubeadm.py`` and the master-side
+``_states/kubeadm_orch.py``; both must be synced to the master
+(``saltutil.sync_runners`` and ``saltutil.sync_states``), otherwise rendering
+fails with an unknown runner or state.
+
+Steps: cluster guard → ``controlPlaneEndpoint`` precheck → containerd →
+``kubeadm`` node states → preflight and image pull → ``kubeadm init`` →
+health (``/readyz``, etcd). Node Ready is not required: no CNI is installed
+yet.
+
+The guard is fail-closed. It refuses when ``/readyz`` answers through
+``controlPlaneEndpoint`` or any master has ``admin.conf`` or an etcd
+manifest, and also when any master in the nodegroup cannot be checked
+(no reply, salt-ssh error).
+
+Progress events, tag ``kubeadm/bootstrap/<step>/<node>``:
+
+=============== ==============================================================
+Step            Sent after
+=============== ==============================================================
+``start``       guard and endpoint precheck passed
+``node-states`` containerd and kubeadm node states applied
+``preflight``   preflight checks and image pull
+``init``        ``kubeadm init``
+``healthy``     health checks passed
+``done``        same as ``healthy``; hook point for a GitOps bootstrap reactor
+``failed``      any step after the guard failed (not sent under ``test=True``)
+=============== ==============================================================
+
+With ``kubeadm:orchestrate:init_dry_run: true`` a ``test=True`` bootstrap
+also runs ``kubeadm init --dry-run`` with the rendered config on the init
+node (preflight included) and reports the result; its temporary files are
+removed. It is skipped while kubeadm is not installed on the node yet, so
+apply the ``kubeadm`` node states first if you need it.
+
+Under ``test=True`` the endpoint precheck still runs and the step events are
+still sent, but with a ``test`` segment and ``data.test: true``, e.g.
+``kubeadm/test/bootstrap/done/master-1``. Reactors bound to
+``kubeadm/bootstrap/...`` therefore never fire on a dry run.
+
+Watch them with ``salt-run state.event 'kubeadm/bootstrap/*' pretty=True``.
+
+Load balancer requirements
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``kubeadm init`` talks to the new cluster through ``controlPlaneEndpoint``
+right after the local apiserver starts, so the load balancer must be ready
+before bootstrap:
+
+* the backend pool contains **all** future control-plane nodes on port
+  ``6443``, not only the init node;
+* the health check is HTTPS ``GET /readyz`` expecting ``200`` (TLS without
+  certificate verification, or with the cluster CA once it exists), so
+  backends that are not initialized yet stay out of rotation;
+* the endpoint resolves and accepts TCP connections from the Salt master,
+  which the orchestration checks before touching any node.
+
 Testing
 -------
 

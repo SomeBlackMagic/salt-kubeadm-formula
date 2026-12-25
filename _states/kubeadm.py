@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import glob
+import os
+import shutil
+import tempfile
 import time
 
 
 __virtualname__ = "kubeadm"
+
+# kubeadm writes `init --dry-run` output to <dir>/kubeadm-init-dryrun*.
+DRYRUN_TMP_DIR = "/etc/kubernetes/tmp"
 
 
 def __virtual__():
@@ -86,21 +93,27 @@ def preflight(
 def initialized(
     name,
     config,
-    patches=None,
     upload_certs=True,
     skip_phases=None,
     ignore_preflight_errors=None,
     rendered_config=None,
+    dry_run=False,
 ):
-    """Initialize a control plane unless ``admin.conf`` already exists."""
+    """Initialize a control plane unless ``admin.conf`` already exists.
+
+    With ``dry_run`` and ``test=True``, also run ``kubeadm init --dry-run``
+    against the rendered config; its temp files are removed afterwards.
+
+    Patches are applied from ``InitConfiguration.patches.directory`` in
+    ``config``: kubeadm rejects the ``--patches`` flag together with
+    ``--config``.
+    """
     if __salt__["file.file_exists"]("/etc/kubernetes/admin.conf"):
         return _ret(name, True, "Kubernetes is already initialized")
 
     command = ["kubeadm", "init", "--config", config]
     if upload_certs:
         command.append("--upload-certs")
-    # When --config is used, kubeadm requires the patches directory in
-    # InitConfiguration.patches.directory and rejects the --patches flag.
     if skip_phases:
         command.append(f"--skip-phases={','.join(skip_phases)}")
     _append_ignored_preflights(command, ignore_preflight_errors)
@@ -111,13 +124,19 @@ def initialized(
                 rendered_config = __salt__["file.read"](config)
             except (OSError, KeyError) as error:
                 rendered_config = f"Unable to read {config}: {error}"
-        return _ret(
-            name,
-            None,
+        comment = (
             "Would initialize Kubernetes with the rendered config:\n"
-            f"{rendered_config}",
-            {"command": " ".join(command)},
+            f"{rendered_config}"
         )
+        result = None
+        if dry_run:
+            passed, report = _init_dry_run(
+                rendered_config, skip_phases, ignore_preflight_errors
+            )
+            comment = f"{comment}\n{report}"
+            if passed is False:
+                result = False
+        return _ret(name, result, comment, {"command": " ".join(command)})
 
     result = _run(command)
     if result.get("retcode", 1) != 0:
@@ -130,6 +149,46 @@ def initialized(
         result.get("stdout") or "Kubernetes control plane initialized",
         {"initialized": "/etc/kubernetes/admin.conf"},
     )
+
+
+def _dryrun_dirs():
+    return set(glob.glob(os.path.join(DRYRUN_TMP_DIR, "kubeadm-init-dryrun*")))
+
+
+def _init_dry_run(rendered_config, skip_phases, ignore_preflight_errors):
+    """Run ``kubeadm init --dry-run``; return ``(passed, report)``.
+
+    ``passed`` is None when the dry run cannot be attempted.
+    """
+    if not __salt__["cmd.which"]("kubeadm"):
+        return None, "Dry-run skipped: kubeadm is not installed yet"
+
+    tmp_dir_existed = os.path.isdir(DRYRUN_TMP_DIR)
+    before = _dryrun_dirs()
+    handle, path = tempfile.mkstemp(prefix="kubeadm-init-", suffix=".yaml")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(rendered_config)
+        command = ["kubeadm", "init", "--dry-run", "--config", path]
+        if skip_phases:
+            command.append(f"--skip-phases={','.join(skip_phases)}")
+        _append_ignored_preflights(command, ignore_preflight_errors)
+        result = _run(command)
+    finally:
+        os.unlink(path)
+        for leftover in _dryrun_dirs() - before:
+            shutil.rmtree(leftover, ignore_errors=True)
+        if not tmp_dir_existed and os.path.isdir(DRYRUN_TMP_DIR):
+            try:
+                os.rmdir(DRYRUN_TMP_DIR)
+            except OSError:
+                pass
+
+    if result.get("retcode", 1) != 0:
+        error = result.get("stderr") or result.get("stdout") or "unknown error"
+        return False, f"kubeadm init --dry-run failed: {error}"
+    tail = "\n".join((result.get("stdout") or "").splitlines()[-20:])
+    return True, f"kubeadm init --dry-run passed:\n{tail}"
 
 
 def _http_ok(url):

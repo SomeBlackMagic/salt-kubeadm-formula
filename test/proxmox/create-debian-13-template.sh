@@ -64,8 +64,9 @@ die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 # --- preflight ---------------------------------------------------------------
 [[ "${EUID}" -eq 0 ]] || die "run as root on the Proxmox node"
-command -v qm >/dev/null && [[ -d /etc/pve ]] \
-  || die "qm or /etc/pve not found on $(hostname -f): this must run on a Proxmox VE node"
+if ! command -v qm >/dev/null || [[ ! -d /etc/pve ]]; then
+  die "qm or /etc/pve not found on $(hostname -f): this must run on a Proxmox VE node"
+fi
 [[ -s "${SSH_PUBKEY}" ]] || die "SSH public key file not found or empty: ${SSH_PUBKEY}"
 grep -qE '^(ssh-|ecdsa-)' "${SSH_PUBKEY}" || die "${SSH_PUBKEY} does not look like a public key"
 [[ -z "${SALT_VERSION}" || "${SALT_VERSION}" =~ ^[0-9]{4}\.[0-9]+$ ]] \
@@ -106,7 +107,7 @@ work_image="${NAME}.qcow2"
 cp --sparse=always "${IMAGE_FILE}" "${work_image}"
 
 customize=(
-  --install qemu-guest-agent,curl,ca-certificates,gnupg
+  --install 'qemu-guest-agent,curl,ca-certificates,gnupg'
   # --uninstall fails when the package is absent (not shipped in every image)
   --run-command 'if dpkg -s unattended-upgrades >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get purge -y unattended-upgrades; fi'
   --run-command 'systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service'

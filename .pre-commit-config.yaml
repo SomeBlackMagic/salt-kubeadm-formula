@@ -58,7 +58,8 @@ repos:
         # 3. SLS files under directory `test/` which are pillar files
         # Files to exclude
         # 1. SLS files under directory `test/` which are state files
-        # 2. `kitchen.vagrant.yml`, which contains Embedded Ruby (ERB) template syntax
+        # 2. `kitchen.yml` and `kitchen.vagrant.yml`, which contain Embedded Ruby
+        #    (ERB) template syntax
         # 3. YAML files heavily reliant on Jinja
         # 4. `.copier-answers.yml` and its variants which are auto-generated
         files: |
@@ -73,6 +74,7 @@ repos:
         exclude: |
           (?x)^(
                 \.copier-answers(\..+)?\.ya?ml|
+                kitchen.yml|
                 kitchen.vagrant.yml|
                 test/.*/states/.*\.sls
           )$
