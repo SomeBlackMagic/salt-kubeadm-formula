@@ -169,6 +169,14 @@ def _salt_functions(pillar, utility):
     }
 
 
+def _recorded(name, fun, calls):
+    def wrapper(*args, **kwargs):
+        calls.append((name, args, kwargs))
+        return fun(*args, **kwargs)
+
+    return wrapper
+
+
 def _environment(salt, pillar, opts=None):
     environment = jinja2.Environment(
         loader=jinja2.FileSystemLoader(ROOT),
@@ -178,7 +186,9 @@ def _environment(salt, pillar, opts=None):
     environment.filters["yaml"] = lambda value, *_args, **_kwargs: yaml.safe_dump(
         value, sort_keys=False
     ).rstrip()
-    environment.globals.update(salt=salt, pillar=pillar, opts=opts or {})
+    environment.globals.update(
+        salt=salt, pillar=pillar, opts=opts or {}, grains={"id": "test-node"}
+    )
     environment.globals["raise"] = lambda message: (
         _ for _ in ()
     ).throw(RuntimeError(message))
@@ -213,7 +223,8 @@ def _render_states(environment, sls):
 def render_sls():
     """Render a node SLS with a minimal Salt function set."""
 
-    def render(sls, pillar, *, linked_paths=()):
+    def render(sls, pillar, *, linked_paths=(), calls=None):
+        """``calls``: a list that collects ``(function, args, kwargs)``."""
         linked_paths = set(linked_paths)
         salt = _salt_functions(pillar, _load_utility())
         salt.update({
@@ -221,6 +232,8 @@ def render_sls():
             "file.find": lambda _path, **_kwargs: [],
             "file.is_link": lambda path: path in linked_paths,
         })
+        if calls is not None:
+            salt = {name: _recorded(name, fun, calls) for name, fun in salt.items()}
         return _render_states(_environment(salt, pillar), sls)
 
     return render
@@ -281,13 +294,15 @@ def render_orch():
             "kubeadm.cluster_exists": cluster_exists,
             "kubeadm.pick_init_node": init_node,
             "kubeadm.pick_source": init_node,
+            "kubeadm.join_plan": {"source": init_node, "targets": []},
         }
         runner_results.update(runners or {})
 
         def saltutil_runner(name, *_args, **_kwargs):
             if name not in runner_results:
                 raise KeyError(f"Unexpected render-time runner call: {name}")
-            return runner_results[name]
+            result = runner_results[name]
+            return result(*_args, **_kwargs) if callable(result) else result
 
         salt = _salt_functions(pillar, _load_utility())
         salt["saltutil.runner"] = saltutil_runner

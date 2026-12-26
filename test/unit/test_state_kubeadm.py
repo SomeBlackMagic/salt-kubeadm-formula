@@ -346,3 +346,132 @@ class TestKubeadmHealthy:
         state_mod.__salt__["service.status"].assert_called_with("kubelet")
         state_mod.__salt__["cmd.run"].assert_not_called()
         state_mod.__salt__["cmd.run_all"].assert_not_called()
+
+    def test_kubelet_conf_check_reads_the_file(self, state_mod):
+        state_mod.__salt__["file.file_exists"] = MagicMock(return_value=True)
+
+        result = state_mod.healthy(
+            name="health", checks=["kubelet_conf"], interval=0
+        )
+
+        assert result["result"] is True
+        state_mod.__salt__["file.file_exists"].assert_called_with(
+            "/etc/kubernetes/kubelet.conf"
+        )
+
+
+TOKEN = "abcdef.0123456789abcdef"
+JOIN_CONFIG = (
+    "apiVersion: kubeadm.k8s.io/v1beta3\n"
+    "kind: JoinConfiguration\n"
+    "discovery:\n"
+    "  bootstrapToken:\n"
+    f"    token: {TOKEN}\n"
+)
+
+
+class TestKubeadmJoined:
+    @staticmethod
+    def _join(state_mod, config, **kwargs):
+        return state_mod.joined(
+            name="join",
+            config=str(config),
+            config_contents=JOIN_CONFIG,
+            **kwargs,
+        )
+
+    def test_already_joined_node_is_left_alone(self, state_mod, tmp_path):
+        state_mod.__salt__["file.file_exists"] = MagicMock(return_value=True)
+
+        result = self._join(state_mod, tmp_path / "join.yaml")
+
+        assert result["result"] is True
+        assert result["changes"] == {}
+        state_mod.__salt__["file.file_exists"].assert_called_with(
+            "/etc/kubernetes/kubelet.conf"
+        )
+        state_mod.__salt__["cmd.run_all"].assert_not_called()
+        assert not (tmp_path / "join.yaml").exists()
+
+    def test_runs_preflight_then_join_from_config_file(self, state_mod, tmp_path):
+        config = tmp_path / "kubeadm" / "join.yaml"
+        seen = []
+
+        def run_all(command, **_kwargs):
+            seen.append((command, config.read_text(), config.stat().st_mode))
+            return {"retcode": 0, "stdout": "This node has joined", "stderr": ""}
+
+        state_mod.__salt__["cmd.run_all"] = MagicMock(side_effect=run_all)
+
+        result = self._join(
+            state_mod, config, ignore_preflight_errors=["SystemVerification"]
+        )
+
+        assert result["result"] is True
+        assert result["changes"] == {"joined": "/etc/kubernetes/kubelet.conf"}
+        commands = [command for command, _text, _mode in seen]
+        assert commands == [
+            [
+                "kubeadm", "join", "phase", "preflight", "--config", str(config),
+                "--ignore-preflight-errors=SystemVerification",
+            ],
+            [
+                "kubeadm", "join", "--config", str(config),
+                "--ignore-preflight-errors=SystemVerification",
+            ],
+        ]
+        assert all(text == JOIN_CONFIG for _command, text, _mode in seen)
+        assert all(mode & 0o777 == 0o600 for _command, _text, mode in seen)
+        # The token never reaches the command line.
+        assert all(TOKEN not in " ".join(command) for command in commands)
+        assert not config.exists()
+
+    def test_config_is_removed_when_join_fails(self, state_mod, tmp_path):
+        config = tmp_path / "join.yaml"
+        state_mod.__salt__["cmd.run_all"].return_value = {
+            "retcode": 1,
+            "stdout": "",
+            "stderr": f"error using token {TOKEN}",
+        }
+
+        result = self._join(state_mod, config, preflight=False)
+
+        assert result["result"] is False
+        assert TOKEN not in result["comment"]
+        assert "<redacted>" in result["comment"]
+        assert not config.exists()
+
+    def test_preflight_failure_stops_before_join(self, state_mod, tmp_path):
+        state_mod.__salt__["cmd.run_all"].return_value = {
+            "retcode": 1, "stdout": "", "stderr": "[ERROR Swap]",
+        }
+
+        result = self._join(state_mod, tmp_path / "join.yaml")
+
+        assert result["result"] is False
+        assert "preflight" in result["comment"]
+        assert state_mod.__salt__["cmd.run_all"].call_count == 1
+
+    def test_output_never_contains_the_token(self, state_mod, tmp_path):
+        state_mod.__salt__["cmd.run_all"].return_value = {
+            "retcode": 0, "stdout": f"joined with {TOKEN}", "stderr": "",
+        }
+
+        result = self._join(state_mod, tmp_path / "join.yaml")
+
+        assert TOKEN not in repr(result)
+
+    def test_test_mode_shows_redacted_config_and_writes_nothing(
+        self, state_mod, tmp_path
+    ):
+        state_mod.__opts__["test"] = True
+        config = tmp_path / "join.yaml"
+
+        result = self._join(state_mod, config)
+
+        assert result["result"] is None
+        assert "JoinConfiguration" in result["comment"]
+        assert TOKEN not in repr(result)
+        assert "token: <redacted>" in result["comment"]
+        assert not config.exists()
+        state_mod.__salt__["cmd.run_all"].assert_not_called()

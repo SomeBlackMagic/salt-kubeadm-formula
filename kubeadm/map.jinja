@@ -21,14 +21,25 @@
   {%- do raise('Forbidden kubeadm role/node pillar paths: ' ~ violations) %}
 {%- endif %}
 
-{%- set cluster_data = dict(pillar_data) %}
-{%- do cluster_data.pop('roles', None) %}
-{%- do cluster_data.pop('node', None) %}
+{#- `_*` keys are runtime data of orchestration steps (bootstrap token,
+    certificate key). They never go through execution modules: salt-ssh
+    runs those on the node with the arguments on the salt-call command
+    line. #}
+{%- set cluster_data = {} %}
+{%- set private_data = {} %}
+{%- for key, value in pillar_data.items() %}
+  {%- if key.startswith('_') %}
+    {%- do private_data.update({key: value}) %}
+  {%- elif key not in ('roles', 'node') %}
+    {%- do cluster_data.update({key: value}) %}
+  {%- endif %}
+{%- endfor %}
 {%- set kubeadm = salt['kubeadm_util.merge_layers'](
       defaults_data.kubeadm,
       cluster_data,
       {'node': role_data},
       {'node': node_data}
     ) %}
+{%- do kubeadm.update(private_data) %}
 {#- Compatibility alias consumed by the template-formula mapdata state. #}
 {%- set mapdata = kubeadm %}

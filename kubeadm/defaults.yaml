@@ -68,6 +68,8 @@ kubeadm:
       managed_by: kubeadm
   node:
     role: ''
+    # Kubernetes Node name; empty = minion ID. Orchestration finds Nodes by it.
+    name: ''
     advertise_address: ''
     flags: {}
     labels: {}
@@ -75,9 +77,12 @@ kubeadm:
     patches: {}
   roles:
     control-plane:
+      labels: {}
       taints: {}
       patches: {}
     worker:
+      labels: {}
+      taints: {}
       patches: {}
   orchestrate:
     transport: minion
@@ -88,6 +93,15 @@ kubeadm:
     # test=True bootstrap also runs `kubeadm init --dry-run` on the init node.
     init_dry_run: false
     decommissioned: []
+    # orch.kubeadm.join-worker; override per run with pillar='{...}'.
+    join_worker:
+      targets: []          # empty = workers nodegroup members without a Node
+      batch_size: 5
+      fail_fast: true      # a failed batch stops the following ones
+      max_fail: 0          # with fail_fast false: failed nodes tolerated
+      keep_failed: false   # true = no reset/Node delete of failed workers
+      wait_ready: false    # require Node Ready (only once a CNI exists)
+      replace: false       # delete an existing NotReady Node of a target
     health:
       retries: 30
       interval: 10

@@ -119,6 +119,25 @@ shape and merge layers.
 ``patches.directory`` at ``kubeadm:paths:patches_dir``; kubeadm rejects the
 ``--patches`` flag together with ``--config``.
 
+``nodeRegistration.name`` is ``kubeadm:node:name``, or the minion ID when
+empty: orchestration looks Nodes up by minion ID.
+
+``join.yaml`` is not rendered here: it carries a bootstrap token, see
+``kubeadm.join``.
+
+``kubeadm.join``
+^^^^^^^^^^^^^^^^
+
+Joins the node; applied only by ``orch.kubeadm.join-worker``, which passes a
+fresh bootstrap token and the CA hash through the ``kubeadm:_join`` step
+pillar. Without it the state refuses. ``kubeadm.joined`` writes
+``/etc/kubernetes/kubeadm/join.yaml`` (mode ``0600``), runs
+``kubeadm join phase preflight`` and ``kubeadm join --config`` and removes the
+file afterwards, also on failure. The token never appears on a command line;
+it is redacted from state output, and ``test=True`` shows the rendered
+JoinConfiguration with the token redacted. A node with
+``/etc/kubernetes/kubelet.conf`` is left alone.
+
 ``kubeadm.reset``
 ^^^^^^^^^^^^^^^^^
 
@@ -187,6 +206,67 @@ still sent, but with a ``test`` segment and ``data.test: true``, e.g.
 
 Watch them with ``salt-run state.event 'kubeadm/bootstrap/*' pretty=True``.
 
+``orch.kubeadm.join-worker``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Joins worker nodes in batches.
+
+.. code-block:: bash
+
+  salt-run state.orchestrate orch.kubeadm.join-worker
+  salt-run state.orchestrate orch.kubeadm.join-worker \
+    pillar='{"kubeadm": {"orchestrate": {"join_worker": {"targets": ["worker-1"]}}}}'
+
+Source: ``kubeadm:orchestrate:source_ip`` or the first healthy master
+(``admin.conf``, local ``/readyz``, etcd health; Node Ready is not required
+before a CNI exists). Targets: ``join_worker:targets``, or members of the
+workers nodegroup without a Node object; ``kubeadm:orchestrate:decommissioned``
+is always skipped. An existing Node of a target refuses the join (use
+node removal first) unless ``replace: true``, which deletes it only when it is
+NotReady.
+
+Per batch: event ``start`` → containerd → ``kubeadm`` node states → join with
+a fresh token (TTL 15 minutes, deleted after the batch) → event ``joined`` →
+postcheck (kubelet running, ``kubelet.conf``, Node registered; Ready only with
+``wait_ready``) → labels and taints → event ``done``. Tags are
+``kubeadm/join-worker/<step>/batch-<n>`` with ``data.nodes``.
+
+Options under ``kubeadm:orchestrate:join_worker``:
+
+=============== ======= ======================================================
+Key             Default Meaning
+=============== ======= ======================================================
+``targets``     ``[]``  explicit nodes; empty = nodegroup members not joined
+``batch_size``  ``5``   nodes per batch, joined in parallel
+``fail_fast``   true    a failed batch stops the following ones
+``max_fail``    ``0``   with ``fail_fast: false``: failed nodes tolerated
+                        before the next batch is refused
+``keep_failed`` false   keep failed workers as they are for debugging
+``wait_ready``  false   require Node Ready (only once a CNI is installed)
+``replace``     false   delete an existing NotReady Node of a target
+=============== ======= ======================================================
+
+On failure the workers of the batch that did not join are reset
+(``kubeadm.reset``) and their Node objects deleted, unless ``keep_failed``;
+event ``failed`` is sent. Workers that joined are never touched.
+
+Labels and taints come from ``kubeadm:roles:<role>`` and ``kubeadm:node``
+(``null`` removes a role value). They are applied from the source master with
+``kubectl``: NodeRestriction forbids kubelet to set ``node-role.kubernetes.io/``
+labels. Taints are also registered by kubelet at join, so nothing schedules
+early. The keys the formula owns are recorded in the Node annotations
+``kubeadm.salt/managed-labels`` and ``kubeadm.salt/managed-taints``; a key
+removed from pillar is removed from the Node only if listed there, so labels
+set by others are left alone.
+
+Under ``test=True`` no token is issued and nothing is changed: the output
+shows the source and targets, node state diffs, the rendered
+JoinConfiguration (token redacted) and pending label changes.
+
+The token is passed to the nodes through the step pillar, so it ends up in
+the master job cache and, over salt-ssh, in the state package on the node;
+it is deleted from the cluster right after its batch.
+
 Load balancer requirements
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -246,3 +326,28 @@ Runs all of the stages above in one go: i.e. ``destroy`` + ``converge`` + ``veri
 ^^^^^^^^^^^^^^^^^^^^^
 
 Gives you SSH access to the instance for manual testing.
+
+Multi-node stand (worker join)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``kitchen.terraform.yml`` tests ``orch.kubeadm.join-worker`` on three
+Proxmox VMs (``master-1``, ``worker-1``, ``worker-2``) cloned from the same
+templates as ``kitchen.yml``. It needs OpenTofu or Terraform >= 1.6 and its
+own Gemfile, because ``kitchen-terraform`` pins ``test-kitchen < 4``:
+
+.. code-block:: bash
+
+   $ export BUNDLE_GEMFILE=test/terraform/Gemfile KITCHEN_YAML=kitchen.terraform.yml
+   $ bundle install
+   $ bundle exec kitchen test join-debian-13-3008-5      # salt-minion
+   $ bundle exec kitchen test join-ssh-debian-13-3008-5  # salt-ssh
+
+* ``converge`` clones the VMs (``test/terraform/join``), then
+  ``test/kitchen/join/stand.sh`` ships the formula, makes ``master-1`` the
+  Salt master and runs ``test/kitchen/join/run.sh`` there: bootstrap, dry
+  run, induced join failure, join in batches, rerun, label reconciliation.
+* ``verify`` runs ``test/integration/join`` on every VM.
+* The Proxmox URL and API token are read from ``kitchen.local.yml`` (or
+  ``PROXMOX_URL``/``PROXMOX_TOKEN_ID``/``PROXMOX_TOKEN_SECRET``) and passed
+  to the ``bpg/proxmox`` provider through its environment variables only.
+  The Terraform state stays in ``test/terraform/join`` and is git-ignored.

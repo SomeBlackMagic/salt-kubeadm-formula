@@ -1,5 +1,7 @@
 """Behavioral rendering tests for kubeadm/config.sls."""
 
+import pytest
+
 import yaml
 
 
@@ -30,23 +32,24 @@ class TestConfigSLS:
         } <= managed_names
         assert "/etc/kubernetes/kubeadm/join.yaml" not in managed_names
 
-    def test_join_config_is_only_rendered_with_runtime_token(
-        self, render_sls, minimal_pillar
+    @pytest.mark.parametrize("key", ["join", "_join"])
+    def test_join_config_is_never_left_on_disk(
+        self, render_sls, minimal_pillar, key
     ):
+        # join.yaml carries a bootstrap token: only kubeadm.joined writes it,
+        # and removes it right after `kubeadm join`.
         pillar = minimal_pillar()
-        pillar["kubeadm"]["join"] = {
+        pillar["kubeadm"][key] = {
             "token": "abcdef.0123456789abcdef",
-            "ca_cert_hash": "sha256:deadbeef",
+            "ca_cert_hashes": ["sha256:deadbeef"],
         }
+
         states = render_sls("kubeadm/config", pillar)
-        join = next(
-            state
+
+        assert all(
+            not str(state.get("name", "")).endswith("/join.yaml")
             for state in states
-            if state["fun"] == "file.managed"
-            and state["name"] == "/etc/kubernetes/kubeadm/join.yaml"
         )
-        assert str(join["mode"]) in {"0600", "600", "384"}
-        assert join.get("show_changes") is False
 
     def test_patch_is_mode_0600_and_named_lists_are_converted(
         self, render_sls, minimal_pillar

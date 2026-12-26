@@ -5,6 +5,8 @@
 {%- endif %}
 {%- set minor = kubeadm.version.lstrip('v').split('.')[1] | int %}
 {%- set api_version = 'v1beta4' if minor >= 31 else 'v1beta3' %}
+{#- Node name = minion ID unless overridden: orchestration finds Nodes by it. #}
+{%- set node_name = kubeadm.node.get('name') or grains.get('id', '') %}
 {%- set taints = [] %}
 {%- for key, value in kubeadm.node.taints | dictsort %}
   {%- set taint = {'key': key} %}
@@ -17,6 +19,9 @@
       'nodeRegistration': {'taints': taints},
       'patches': {'directory': kubeadm.paths.patches_dir}
     } %}
+{%- if node_name %}
+  {%- do init_config.nodeRegistration.update({'name': node_name}) %}
+{%- endif %}
 {%- if kubeadm.node.advertise_address %}
   {%- do init_config.update({
         'localAPIEndpoint': {

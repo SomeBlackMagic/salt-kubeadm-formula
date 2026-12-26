@@ -57,16 +57,24 @@ kubeadm:
         }
   roles:
     control-plane:
+      labels: {}
       taints:
         node-role.kubernetes.io/control-plane:
           effect: NoSchedule
       patches: {}
     worker:
+      # Applied from a master after join; formula-owned keys are tracked in
+      # the kubeadm.salt/managed-labels Node annotation.
+      labels:
+        node-role.kubernetes.io/worker: ''
+      taints: {}
       patches:
         kubeletconfiguration:
           maxPods: 200
   node:
     role: control-plane
+    # Kubernetes Node name; empty = minion ID.
+    name: ''
     advertise_address: 10.0.0.11
     flags:
       node-ip: 10.0.0.11
@@ -95,6 +103,15 @@ kubeadm:
     # (skipped while kubeadm is not installed there yet).
     init_dry_run: false
     decommissioned: []
+    # orch.kubeadm.join-worker; override per run with pillar='{...}'.
+    join_worker:
+      targets: []
+      batch_size: 5
+      fail_fast: true
+      max_fail: 0
+      keep_failed: false
+      wait_ready: false
+      replace: false
     health:
       retries: 30
       interval: 10

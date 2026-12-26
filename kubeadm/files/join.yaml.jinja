@@ -5,11 +5,14 @@
 {%- endif %}
 {%- set minor = kubeadm.version.lstrip('v').split('.')[1] | int %}
 {%- set api_version = 'v1beta4' if minor >= 31 else 'v1beta3' %}
-{%- set join = kubeadm.join %}
+{#- Runtime join data (token, CA hashes) is passed by orch.kubeadm.join-*
+    through the `kubeadm:_join` step pillar; it never lives in pillar files. #}
+{%- set join = kubeadm.get('_join', {}) %}
 {%- set ca_hashes = join.get('ca_cert_hashes', []) %}
 {%- if not ca_hashes and join.get('ca_cert_hash') %}
   {%- set ca_hashes = [join.ca_cert_hash] %}
 {%- endif %}
+{%- set node_name = kubeadm.node.get('name') or grains.get('id', '') %}
 {%- set taints = [] %}
 {%- for key, value in kubeadm.node.taints | dictsort %}
   {%- set taint = {'key': key} %}
@@ -29,6 +32,9 @@
       'nodeRegistration': {'taints': taints},
       'patches': {'directory': kubeadm.paths.patches_dir}
     } %}
+{%- if node_name %}
+  {%- do config.nodeRegistration.update({'name': node_name}) %}
+{%- endif %}
 {%- if kubeadm.node.role == 'control-plane' %}
   {%- set control_plane = {} %}
   {%- if kubeadm.node.advertise_address %}

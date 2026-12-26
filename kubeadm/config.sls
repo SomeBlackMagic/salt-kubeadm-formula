@@ -77,17 +77,5 @@ kubeadm_kubelet_config:
     - require:
       - file: kubeadm_config_dir
 
-{%- if kubeadm.get('join', {}).get('token') %}
-kubeadm_join_config:
-  file.managed:
-    - name: {{ kubeadm.paths.config_dir }}/join.yaml
-    - source: salt://kubeadm/files/join.yaml.jinja
-    - template: jinja
-    # Rendered map passed in: salt-ssh does not ship map.jinja to the target
-    - context:
-        kubeadm: {{ kubeadm | tojson }}
-    - mode: '0600'
-    - show_changes: False
-    - require:
-      - file: kubeadm_config_dir
-{%- endif %}
+{#- join.yaml carries a bootstrap token: kubeadm.joined (kubeadm/join.sls)
+    writes it right before `kubeadm join` and removes it afterwards. #}
