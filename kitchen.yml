@@ -26,12 +26,12 @@
 #   PROXMOX_NODE [auto: least-loaded node]   PROXMOX_POOL [none]
 #   PROXMOX_STORAGE [template storage]       PROXMOX_BRIDGE [vmbr0]
 #   PROXMOX_SSL_VERIFY [true]                PROXMOX_CLONE_TYPE [auto]
-#   KITCHEN_SSH_USER [kitchen]               KITCHEN_SSH_KEY [~/.ssh/id_ed25519]
+#   KITCHEN_SSH_USER [kitchen]               KITCHEN_SSH_KEY [test/ssh/kitchen_ed25519]
 #   PROXMOX_TEMPLATE_PREFIX [debian-13-salt-]
 #
 # Templates: one per Salt version, named <prefix><salt version with dashes>
-# (debian-13-salt-3008-5, debian-13-salt-3006-30), built with
-# test/proxmox/create-debian-13-template.sh. Salt is preinstalled there, so
+# (debian-13-salt-3008-5, debian-13-salt-3006-30), from the qcow2 built by
+# test/proxmox/qcow/run.sh. Salt is preinstalled there, so
 # kitchen-salt skips bootstrapping; on a template without Salt it falls back
 # to salt-bootstrap.
 <%
@@ -90,7 +90,7 @@ provisioner:
 transport:
   name: ssh
   username: <%= env('KITCHEN_SSH_USER', 'kitchen') %>
-  ssh_key: <%= env('KITCHEN_SSH_KEY', File.join(Dir.home, '.ssh', 'Home', 'id_ed25519')) %>
+  ssh_key: <%= env('KITCHEN_SSH_KEY', File.join(Dir.pwd, 'test', 'ssh', 'kitchen_ed25519')) %>
   # Cloud-init may take a while before sshd accepts connections
   max_wait_until_ready: 600
   connection_retries: 10

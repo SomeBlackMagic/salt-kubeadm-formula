@@ -1,0 +1,12 @@
+# -*- coding: utf-8 -*-
+# vim: ft=yaml
+---
+name: join
+title: kubeadm formula - worker join acceptance
+maintainer: SomeBlackMagic
+license: Apache-2.0
+summary: >-
+  Verify orch.kubeadm.join-worker on the multi-node stand
+  (kitchen.terraform.yml, test/kitchen/join/run.sh)
+supports:
+  - platform-name: debian

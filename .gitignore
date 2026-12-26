@@ -132,3 +132,23 @@ top.sls
 # `suricata-formula` -- Platform binaries
 *.rpm
 *.deb
+
+# test/proxmox/qcow/run.sh output
+test/proxmox/qcow/*.qcow2
+test/proxmox/qcow/*.qcow2.part
+# test/proxmox/lxc/run.sh output
+test/proxmox/lxc/*.tar.zst
+test/proxmox/lxc/*.tar.zst.part
+
+# kitchen.terraform.yml: Terraform/OpenTofu working data and state
+test/terraform/join/.terraform/
+test/terraform/join/terraform.tfstate*
+test/terraform/join/terraform.tfstate.d/
+test/terraform/templates/.terraform/
+test/terraform/templates/terraform.tfstate*
+# test/ssh/ensure-key.sh: test-only SSH key pair (never commit)
+test/ssh/kitchen_ed25519
+test/ssh/kitchen_ed25519.pub
+# test/terraform/Gemfile bundle (bundle config path vendor/bundle)
+test/terraform/vendor/
+test/terraform/.bundle/

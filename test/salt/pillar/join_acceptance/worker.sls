@@ -1,0 +1,4 @@
+---
+kubeadm:
+  node:
+    role: worker

@@ -1,0 +1,11 @@
+# frozen_string_literal: true
+
+# Multi-node Proxmox stand (kitchen.terraform.yml). kitchen-terraform pins
+# test-kitchen < 4 and inspec ~> 5.21, which conflicts with the main Gemfile:
+#   BUNDLE_GEMFILE=test/terraform/Gemfile bundle install
+#   BUNDLE_GEMFILE=test/terraform/Gemfile KITCHEN_YAML=kitchen.terraform.yml \
+#     bundle exec kitchen list
+
+source ENV.fetch('PROXY_RUBYGEMSORG', 'https://rubygems.org')
+
+gem 'kitchen-terraform', '7.0.2'

@@ -1,0 +1,164 @@
+# -*- coding: utf-8 -*-
+# vim: ft=yaml
+---
+# Multi-node Proxmox stand for orch.kubeadm.join-worker (Phase 3):
+# kitchen-terraform (test/terraform/join) clones master-1, worker-1 and
+# worker-2 from the same VM template as kitchen.yml and creates lb-1, an LXC
+# container (salt-master + haproxy in front of the apiserver) from its vztmpl;
+# both are published by test/terraform/templates. A post_converge hook wires
+# Salt and runs the scenario (test/kitchen/join/stand.sh -> run.sh on lb-1),
+# InSpec checks lb-1, master-1 and the workers (test/integration/join).
+#
+#   export BUNDLE_GEMFILE=test/terraform/Gemfile KITCHEN_YAML=kitchen.terraform.yml
+#   (cd test/terraform && bundle config set --local path vendor/bundle && bundle install)
+#   bundle exec kitchen list
+#   bundle exec kitchen test join-debian-13-3008-5
+#   bundle exec kitchen test join-ssh-debian-13-3008-5
+#
+# One instance at a time: no `-c`/`--concurrency`. All instances share the
+# root module directory, and OpenTofu keeps the selected workspace in its
+# .terraform/environment, so parallel instances switch each other's
+# workspace (seen: a destroy blocked on the other instance's state lock).
+#
+# kitchen-terraform pins test-kitchen < 4 and inspec ~> 5.21, hence the
+# separate Gemfile. Client: OpenTofu or Terraform >= 1.6 on PATH
+# (test/terraform/bin/terraform; TF_CLIENT overrides the choice).
+#
+# Credentials: the Proxmox URL and API token are read from kitchen.local.yml
+# (same keys as for kitchen.yml) or from PROXMOX_URL / PROXMOX_TOKEN_ID /
+# PROXMOX_TOKEN_SECRET and handed to the bpg/proxmox provider through its
+# environment variables, never as Terraform variables (which end up on the
+# command line). Already exported PROXMOX_VE_* variables win.
+#
+# Optional environment variables (defaults in brackets):
+#   PROXMOX_NODE [template's node]   PROXMOX_POOL [none]
+#   PROXMOX_STORAGE [template's]     PROXMOX_BRIDGE [vmbr0]
+#   PROXMOX_SSL_VERIFY [true]        PROXMOX_TEMPLATE_PREFIX [debian-13-salt-]
+#   KITCHEN_SSH_USER [kitchen]       KITCHEN_SSH_KEY [test/ssh/kitchen_ed25519]
+#   CONTAINERD_FORMULA_PATH [../salt-containerd-formula]
+#   PROXMOX_LB_TEMPLATE_STORAGE [local]
+#   PROXMOX_LB_TEMPLATE_PREFIX [debian-13-salt-lb-]  lb-1 vztmpl: <storage>:vztmpl/<prefix><ver>.tar.zst
+<%
+  require 'json'
+  require 'yaml'
+
+  local_file = File.join(Dir.pwd, 'kitchen.local.yml')
+  local = File.exist?(local_file) ? (YAML.safe_load(File.read(local_file)) || {}) : {}
+  local_driver = local['driver'] || {}
+  local_transport = local['transport'] || {}
+
+  env = lambda do |name, fallback = nil|
+    value = ENV.fetch(name, '')
+    value.empty? ? fallback : value
+  end
+
+  url = env.call('PROXMOX_URL', local_driver['proxmox_url'])
+  token_id = env.call('PROXMOX_TOKEN_ID', local_driver['proxmox_token_id'])
+  token_secret = env.call('PROXMOX_TOKEN_SECRET', local_driver['proxmox_token_secret'])
+  ssl_verify = env.call('PROXMOX_SSL_VERIFY', local_driver.fetch('ssl_verify', 'true')).to_s
+
+  # Inherited by the Terraform client (provider) and the hook scripts.
+  ENV['PROXMOX_VE_ENDPOINT'] = url if env.call('PROXMOX_VE_ENDPOINT').nil? && url
+  if env.call('PROXMOX_VE_API_TOKEN').nil? && token_id && token_secret
+    ENV['PROXMOX_VE_API_TOKEN'] = "#{token_id}=#{token_secret}"
+  end
+  ENV['PROXMOX_VE_INSECURE'] = 'true' if env.call('PROXMOX_VE_INSECURE').nil? && ssl_verify == 'false'
+
+  ssh_user = env.call('KITCHEN_SSH_USER', local_transport.fetch('username', 'kitchen'))
+  ssh_key = env.call('KITCHEN_SSH_KEY',
+                     local_transport.fetch('ssh_key', File.join(Dir.pwd, 'test', 'ssh', 'kitchen_ed25519')))
+  ENV['KITCHEN_SSH_USER'] = ssh_user
+  ENV['KITCHEN_SSH_KEY'] = ssh_key
+
+  template_prefix = env.call('PROXMOX_TEMPLATE_PREFIX', 'debian-13-salt-')
+  # lb-1 LXC template (vztmpl) published by test/terraform/templates
+  lb_template_storage = env.call('PROXMOX_LB_TEMPLATE_STORAGE', 'local')
+  lb_template_prefix = env.call('PROXMOX_LB_TEMPLATE_PREFIX', 'debian-13-salt-lb-')
+  lb_ssh_public_key = File.read("#{ssh_key}.pub").strip
+  salt_versions = { '3008-5' => '3008.5', '3006-30' => '3006.30' }
+
+  client = File.join(Dir.pwd, 'test', 'terraform', 'bin', 'terraform')
+  root_module = File.join(Dir.pwd, 'test', 'terraform', 'join')
+%>
+driver:
+  name: terraform
+  parallelism: 3
+  variables:
+    lb_ssh_public_key: <%= lb_ssh_public_key.to_json %>
+<% { 'target_node' => 'PROXMOX_NODE', 'pool' => 'PROXMOX_POOL',
+     'datastore' => 'PROXMOX_STORAGE', 'bridge' => 'PROXMOX_BRIDGE' }.each do |var, name| %>
+<%   if env.call(name) %>
+    <%= var %>: <%= env.call(name) %>
+<%   end %>
+<% end %>
+
+transport:
+  name: terraform
+  client: <%= client %>
+  root_module_directory: <%= root_module %>
+  # apply waits for three full clones and their guest agents
+  command_timeout: 1800
+
+provisioner:
+  name: terraform
+
+verifier:
+  name: terraform
+  color: false
+  fail_fast: false
+
+platforms:
+<% salt_versions.each do |suffix, version| %>
+  - name: debian-13-<%= suffix %>
+    driver:
+      variables:
+        template_name: <%= template_prefix %><%= suffix %>
+        lb_template: <%= lb_template_storage %>:vztmpl/<%= lb_template_prefix %><%= suffix %>.tar.zst
+<% end %>
+
+suites:
+<%
+  { 'join' => 'minion', 'join-ssh' => 'ssh' }.each do |suite, mode|
+%>
+  # VM names: kitchen-kubeadm-<instance>-<minion id>; lb-1 is an LXC container
+  - name: <%= suite %>
+    lifecycle:
+      post_converge:
+        - local: test/kitchen/join/stand.sh <%= mode %>
+    verifier:
+      systems:
+        # lb-1 (LXC): salt-master + haproxy, the scenario logs; root, no sudo
+        - name: lb
+          backend: ssh
+          hosts_output: lb_hosts
+          user: root
+          key_files:
+            - <%= ssh_key %>
+          profile_locations:
+            - test/integration/join
+          controls:
+            - join-scenario
+        - name: master
+          backend: ssh
+          hosts_output: master_hosts
+          user: <%= ssh_user %>
+          key_files:
+            - <%= ssh_key %>
+          sudo: true
+          profile_locations:
+            - test/integration/join
+          controls:
+            - join-tokens
+            - join-nodes
+        - name: workers
+          backend: ssh
+          hosts_output: worker_hosts
+          user: <%= ssh_user %>
+          key_files:
+            - <%= ssh_key %>
+          sudo: true
+          profile_locations:
+            - test/integration/join
+          controls:
+            - join-worker-node
+<% end %>

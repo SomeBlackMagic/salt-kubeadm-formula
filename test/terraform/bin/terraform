@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Terraform client shim for kitchen-terraform (kitchen.terraform.yml).
+#
+# kitchen-terraform 7.0.2 reads the client version with
+# /Terraform v(\d+\.\d+\.\d+)/; OpenTofu prints "OpenTofu vX.Y.Z", which it
+# reads as 0.0.0 and then passes pre-0.15 flags. Only `version` is rewritten,
+# every other command goes to the client unchanged.
+#
+# Client: $TF_CLIENT, else tofu, else terraform.
+set -euo pipefail
+
+client="${TF_CLIENT:-}"
+if [[ -z "${client}" ]]; then
+  if command -v tofu >/dev/null 2>&1; then
+    client=tofu
+  else
+    client=terraform
+  fi
+fi
+
+if [[ "${1:-}" == "version" && $# -eq 1 ]]; then
+  "${client}" version | sed -E '1s/^OpenTofu v/Terraform v/'
+  exit "${PIPESTATUS[0]}"
+fi
+
+exec "${client}" "$@"
